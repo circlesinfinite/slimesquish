@@ -12,7 +12,6 @@ public class LevelScript : MonoBehaviour, IPointerClickHandler{
     [SerializeField] private TMP_Text bottomText;
     [SerializeField] private Image lvlStateImage;
     // Assets
-
     [SerializeField] private Sprite[] tileSprites;
     [SerializeField] private Sprite[] lvlStateSprites;
 
@@ -21,6 +20,9 @@ public class LevelScript : MonoBehaviour, IPointerClickHandler{
     private Vector2? measurePoint;
     private string measurements;
     private Stack<Level> history = new Stack<Level>();
+    private Queue<Level> progress = new();
+
+    private Coroutine currprog;
 
     private static readonly Dictionary<Key, Vector2Int> moveDict = new(){
         {Key.W, Vector2Int.up}, {Key.UpArrow, Vector2Int.up},
@@ -35,6 +37,7 @@ public class LevelScript : MonoBehaviour, IPointerClickHandler{
     void Start(){
         levelCont = GetComponent<RectTransform>();
         LoadLevel();
+        Draw(currLevel);
     }
 
     // Update is called once per frame
@@ -45,35 +48,33 @@ public class LevelScript : MonoBehaviour, IPointerClickHandler{
         }
         if (Keyboard.current.rKey.wasPressedThisFrame){
             LoadLevel(); UpdateText(); measurePoint = null;
+            Draw(currLevel);
         }
         if (Keyboard.current.zKey.wasPressedThisFrame){
             UpdateText(); measurePoint = null;
             if(history.Count > 0){
                 currLevel = history.Pop();
                 GameData.lvlState = LvlState.Normal;
+                Draw(currLevel);
             }else UpdateText("There are no previous steps to undo.");
         }
         if (GameData.lvlState == LvlState.Normal){
             try{
                 foreach (var kvp in moveDict) if (Keyboard.current[kvp.Key].wasPressedThisFrame){
                     history.Push(new Level(currLevel));
-                    currLevel.Move(kvp.Value);
-                    string info = currLevel.Floor();
+
+                    var inputresult = currLevel.Input(kvp.Value);
+                    progress = inputresult.Item1;
+                    string info = inputresult.Item2;
+
                     UpdateText();
                     if (info.Length > 0) UpdateText(info);
                     measurePoint = null;
+
+                    if(currprog != null) StopCoroutine(currprog);
+                    currprog = StartCoroutine(ShowProg());
                 }
-                // Draw level
-                for (int i = levelCont.childCount - 1; i >= 0; i--){
-                    Destroy(levelCont.GetChild(i).gameObject);
-                }
-                currLevel.Draw(levelCont, tileSprites);
-                if (measurePoint is not null){
-                    currLevel.Measure(levelCont, (Vector2) measurePoint, Vector2Int.right);
-                    currLevel.Measure(levelCont, (Vector2) measurePoint, Vector2Int.up);
-                }
-            }
-            catch (OverflowException){
+            }catch (OverflowException){
                 GameData.lvlState = LvlState.Overflow;
             }
             if (lvlStateImage.gameObject.activeSelf) lvlStateImage.gameObject.SetActive(false);
@@ -81,6 +82,30 @@ public class LevelScript : MonoBehaviour, IPointerClickHandler{
         else{
             lvlStateImage.sprite = lvlStateSprites[lvlStateDict[GameData.lvlState]];
             if (!lvlStateImage.gameObject.activeSelf) lvlStateImage.gameObject.SetActive(true);
+        }
+    }
+
+    private System.Collections.IEnumerator ShowProg(){
+        while (GameData.lvlState == LvlState.Normal && progress.Count > 0){
+            Draw(progress.Dequeue());
+            yield return new WaitForSeconds(.1f);
+        }
+
+        Draw(currLevel);
+        if (measurePoint is not null){
+            currLevel.Measure(levelCont, (Vector2) measurePoint, Vector2Int.right);
+            currLevel.Measure(levelCont, (Vector2) measurePoint, Vector2Int.up);
+        }
+    }
+
+    private void Draw(Level level){
+        for (int i = levelCont.childCount - 1; i >= 0; i--){
+            Destroy(levelCont.GetChild(i).gameObject);
+        }
+        try{
+            level.Draw(levelCont, tileSprites);
+        } catch (OverflowException){
+            GameData.lvlState = LvlState.Overflow;
         }
     }
 

@@ -123,7 +123,6 @@ public class Level{
         tiles = new HashSet<Tile>(map.Values);
     }
 
-    // Drawing the level
     public void Draw(RectTransform lvlCont, Sprite[] sprites){
 
         Vector2 cnvsize = lvlCont.rect.size;
@@ -136,9 +135,16 @@ public class Level{
         foreach(Tile t in tiles.Where(t => t.N(Vector2Int.down) is null)) t.calcYrecur();
 
         // Floor icon
-        DrawIcon(lvlCont, sprites[1], tiles.Where(t => t.floor == 'w'), lvlsize, scale);
-        foreach(string text in tiles.Where(t => t.floor == 'i').Select(t => t.data).Distinct()){
+        DrawIcon(lvlCont, sprites[1], tiles.Where(t => t.floor == 'w'), lvlsize, scale); // Win
+        foreach(string text in tiles.Where(t => t.floor == 'i').Select(t => t.data).Distinct()){ // Info
             DrawIcon(lvlCont, sprites[2], tiles.Where(t => t.floor == 'i' && t.data == text), lvlsize, scale);
+        }
+        foreach(string iddir in tiles.Where(t => t.floor == 'b').Select(t => t.data).Distinct()){ // Belt
+            DrawIcon(lvlCont, sprites[3], tiles.Where(t => t.floor == 'b' && t.data == iddir), lvlsize, scale,
+                iddir[0] - '0', iddir[1] - '0');
+        }
+        foreach(string id in tiles.Where(t => t.floor == 's').Select(t => t.data).Distinct()){ // Switch
+            DrawIcon(lvlCont, sprites[4], tiles.Where(t => t.floor == 's' && t.data == id), lvlsize, scale, int.Parse(id));
         }
 
         // Tiles
@@ -173,8 +179,8 @@ public class Level{
 
         return rectObj;
     }
-    private static void DrawIcon(RectTransform parent, Sprite sprite, IEnumerable<Tile> tiles, 
-        Vector2 lvlsize, float scale){
+    private static void DrawIcon(RectTransform parent, Sprite sprite, IEnumerable<Tile> tiles, Vector2 lvlsize, float scale,
+        int tint = 0, int dir = 0){
         if (!tiles.Any()) return;
         
         Vector2 size = new Vector2(scale, scale);
@@ -182,15 +188,18 @@ public class Level{
             new Vector2(t.x+t.Dim(Vector2Int.right)/2, t.y+t.Dim(Vector2Int.up)/2) * t.Area())
             .Aggregate((a, b) => a+b);
         Vector2 pos = (gridCenter - lvlsize/2) * scale;
-        DrawImage(parent, sprite, pos, size);
+
+        DrawImage(parent, sprite, pos, size, tint, dir);
     }
-    public static GameObject DrawImage(RectTransform parent, Sprite sprite, Vector2 center, Vector2 size){
+    public static GameObject DrawImage(RectTransform parent, Sprite sprite, Vector2 center, Vector2 size,
+        int tint = 0, int dir = 0){
         GameObject imageObj = new GameObject("Image");
         imageObj.transform.SetParent(parent, false);
 
         Image image = imageObj.AddComponent<Image>();
         image.sprite = sprite;
         image.preserveAspect = true;
+        image.color = new List<Color>{Color.white, Color.cyan, Color.magenta, Color.blue, Color.yellow, Color.green, Color.red}[tint];
 
         RectTransform rectTransform = imageObj.GetComponent<RectTransform>();
 
@@ -203,6 +212,7 @@ public class Level{
 
         rectTransform.anchoredPosition = center;
         rectTransform.sizeDelta = size;
+        rectTransform.localRotation = Quaternion.Euler(0, 0, 90*dir);
 
         return imageObj;
     }
@@ -245,35 +255,99 @@ public class Level{
 
         return length;
     }
-    public void Move(Vector2Int dir){
-        //MANAGE BLOCKS
+
+    public ValueTuple<Queue<Level>, string> Input(Vector2Int dir){
+        Queue<Level> progress = new();
+
+        // PLAYER PUSH
         // Find the player and its edge of tiles past the player
         HashSet<Tile> player = tiles.Where(t => t.block == 'p').ToHashSet();
-        if(player.Count() == 0){return;}
-        HashSet<Tile> pedge = tiles.Where(t => t.N(-dir) != null)
-            .Where(t => t.block != 'p' && t.N(-dir).block == 'p').ToHashSet();
+        if(player.Count() == 0){throw new Exception("Couldn't find player");}
+        HashSet<Tile> pedge = player.Where(t => t.N(dir) != null && t.N(dir).block != 'p').Select(t => t.N(dir)).ToHashSet();
         // Find how far the player should move
         Frac pushlen = pedge.Min(t => Count(t, dir, First(t, dir, "wp"), "-s") <= 1
             ? Count(t, dir, First(t, dir, "wp"), "-") : 1);
-        // Pair set of post move player edge to how much slime each column took
-        HashSet<ValueTuple<Tile, Frac>> squeeze = pedge
-            .Select(t => (Past(t, dir, "pws-", pushlen),
-            Count(t, dir, Past(t, dir, "pws-", pushlen), "s"))).ToHashSet();
-        foreach(Tile p in player){p.block = '-';} // Remove the player
+        // Pair set of post-move player edge to how much slime each column took
+        HashSet<ValueTuple<Tile, Frac>> reinsert = pedge.Select(t => (
+            Past(t, dir, "pws-", pushlen),
+            Count(t, dir, Past(t, dir, "pws-", pushlen), "s")
+        )).ToHashSet();
+        // Move player
+        foreach(Tile p in player) p.block = '-';
+        foreach(ValueTuple<Tile, Frac> s in reinsert){
+            Spill(s.Item1.N(-dir), -dir, Past(s.Item1.N(-dir), -dir, "pws-", 1), "pws-", 'p');
+        }
+        
+        Push(reinsert, dir);
+        progress.Enqueue(new Level(this));
+
+        // BELTS
+        // Get ids of all pressed switches
+        List<int> beltids = tiles.Where(t => t.block != '-' && t.floor == 's').Select(t => t.data[0] - '0').Distinct().ToList();
+        beltids = beltids
+            .GroupBy(id => 
+                tiles.Where(t => t.block != '-' && t.floor == 's' && t.data[0] - '0' == id)
+                .Select(t => t.Area()).Aggregate((a, b) => a + b) // How much of the switch is covered
+            ).Where(g => g.Count() == 1) // Ties = remove
+            .OrderByDescending(g => g.Key) // most to least of slime covered
+            .Select(g => g.First()).ToList();
+
+        foreach(int id in beltids){
+            HashSet<Tile> belt = tiles.Where(t => t.floor == 'b' && t.data[0] - '0' == id).ToHashSet();
+            Vector2Int bdir = new List<Vector2Int>{
+                Vector2Int.right, Vector2Int.up, Vector2Int.left, Vector2Int.down
+            }[belt.First().data[1] - '0'];
+            HashSet<Tile> bedge = belt.Where(t => t.N(bdir) != null && !belt.Contains(t.N(bdir))).Select(t => t.N(bdir)).ToHashSet();
+
+            HashSet<ValueTuple<Tile, Frac>> breinsert = bedge.Select(t => (t,
+                Count(t.N(-bdir), -bdir, Past(t.N(-bdir), -bdir, "pws-", 1), "s")
+            )).ToHashSet();
+            foreach(Tile t in belt.Where(t => t.block == 's')) t.block = '-';
+
+            HashSet<ValueTuple<Tile, Frac>> unblockedbreinsert = new();
+            foreach(ValueTuple<Tile, Frac> s in breinsert){
+                if (s.Item1.block == 'w' || s.Item1.block == 'p'){ // Blocked
+                    Tile t = s.Item1.N(-bdir);
+                    Spill(t, -bdir, Past(t, -bdir, "-", s.Item2), "-", 's');
+                }else{
+                    unblockedbreinsert.Add(s);   
+                }
+            }
+
+            Push(unblockedbreinsert, bdir);
+            progress.Enqueue(new Level(this));
+        }
+
+        // FLOOR
+        if (tiles.All(t => t.block == 'p' ^ t.floor != 'w')){ // Player win
+            GameData.lvlState = LvlState.Won;
+        }
+        if (tiles.All(t => t.block != 'p' || t.floor == 'h')){  // Losing to a hole
+            foreach (Tile t in tiles.Where(t => t.block == 'p')) t.block = '-';
+            GameData.lvlState = LvlState.Lost;
+        }
+        foreach(Tile t in tiles.Where(t => t.block == 's' && t.floor == 'h')){ // Slime falling
+            t.block = '-'; t.floor = '-';
+        }
+        string info = string.Join('\n', tiles.Where(t => t.block == 'p' && t.floor == 'i').Select(t => t.data).Distinct());
+
+        return (progress, info);
+    }
+
+    private void Push(HashSet<ValueTuple<Tile, Frac>> reinsert, Vector2Int dir){
         Frac extra = 0;
         HashSet<ValueTuple<Tile, Vector2Int>> squish = new();
-        foreach(ValueTuple<Tile, Frac> s in squeeze){
+        foreach(ValueTuple<Tile, Frac> r in reinsert){
             // Item1 is tile, Item2 is slime needed to add back
             // Add back the player from its advanced edge
-            Spill(s.Item1.N(-dir), -dir, Past(s.Item1.N(-dir), -dir, "pws-", 1), "pws-", 'p');
-            Tile wall = First(s.Item1, dir, "wp"); // Find next wall tile
-            if(Count(s.Item1, dir, wall, "-") >= s.Item2){ // Is there enough space to push it?
-                var temp = Past(s.Item1, dir, "-", s.Item2);
-                Spill(s.Item1, dir, temp, "-", 's'); // If so just push it without squishing.
+            Tile wall = First(r.Item1, dir, "wp"); // Find next wall tile
+            if(Count(r.Item1, dir, wall, "-") >= r.Item2){ // Is there enough space to push it?
+                var temp = Past(r.Item1, dir, "-", r.Item2);
+                Spill(r.Item1, dir, temp, "-", 's'); // If so just push it without squishing.
             }else{ // Otherwise...
-                extra += (s.Item2 - Count(s.Item1, dir, wall, "-")) * s.Item1.Dim(dir.Ccw());
-                Spill(s.Item1, dir, wall, "-", 's'); // Fill the column entirely with slime
-                Tile currtile = s.Item1; // Add to the squish set whatever's extra
+                extra += (r.Item2 - Count(r.Item1, dir, wall, "-")) * r.Item1.Dim(dir.Ccw());
+                Spill(r.Item1, dir, wall, "-", 's'); // Fill the column entirely with slime
+                Tile currtile = r.Item1; // Add to the squish set whatever's extra
                 while(currtile != null && currtile != wall){
                     squish.Add((currtile, dir.Ccw()));
                     squish.Add((currtile, dir.Cw()));
@@ -298,26 +372,6 @@ public class Level{
             }
             sortedsquish.RemoveAt(0);
         }
-    }
-
-    //Manage floor tile interactions
-    public string Floor(){
-        // Player
-        if (tiles.All(t => t.block == 'p' ^ t.floor != 'w')){
-            GameData.lvlState = LvlState.Won;
-        }
-        if (tiles.All(t => t.block != 'p' || t.floor == 'h')){
-            foreach (Tile t in tiles.Where(t => t.block == 'p')) t.block = '-';
-            GameData.lvlState = LvlState.Lost;
-        }
-
-        // Holes
-        foreach(Tile t in tiles.Where(t => t.block == 's' && t.floor == 'h')){
-            t.block = '-'; t.floor = '-';
-        }
-
-        // Info
-        return string.Join('\n', tiles.Where(t => t.block == 'p' && t.floor == 'i').Select(t => t.data).Distinct());
     }
 
     //From a starting tile, move in a specific direction, count length of certain blocks and stop when quota reached
@@ -443,13 +497,15 @@ public class Tile{
             {'-', Color.clear},
             {'w', Color.gray},
             {'p', Color.magenta},
-            {'s', Color.green}
+            {'s', new Color(0, 1, 0, .7f)}
         };
         Dictionary<char, Color> floorcolor = new(){
             {'-', Color.lightGray}, //empty
             {'w', Color.clear}, //Win
             {'h', Color.black}, //Hole
             {'i', Color.clear}, //Info
+            {'b', Color.clear}, //Belt
+            {'s', Color.clear}, //Switch
         };
         return blockcolor[block] == Color.clear ? floorcolor[floor] : blockcolor[block];
     }
@@ -514,7 +570,6 @@ public class Tile{
         return $"{this.block}{this.floor}{this.data}";
     }
 
-
     public Frac x;
     public Frac y;
     public void calcXrecur(){
@@ -533,7 +588,6 @@ public class Tile{
     }
 }
 
-// This class is used to represent a fraction and perform arithmetic operations on it
 public struct Frac : IComparable<Frac>{
     readonly long num;
     readonly long den;
